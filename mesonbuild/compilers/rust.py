@@ -243,7 +243,7 @@ class RustCompiler(Compiler):
         # are always part of C/C++ linkers. Rustc probably should not print
         # them, pkg-config for example never specify them.
         # FIXME: https://github.com/rust-lang/rust/issues/55120
-        exclude = {'-lc', '-lgcc_s', '-lkernel32', '-ladvapi32', '/defaultlib:msvcrt'}
+        exclude = {'-lc', '-lgcc_eh', '-lgcc_s', '-lunwind', '-lkernel32', '-ladvapi32', '/defaultlib:msvcrt'}
         result = [i for i in match.group(1).split() if i not in exclude]
         self.native_static_libs[freestanding] = result
         return result
@@ -377,9 +377,8 @@ class RustCompiler(Compiler):
     def build_rpath_args(self, build_dir: str, from_dir: str, target: BuildTarget,
                          extra_paths: T.Optional[T.List[str]] = None
                          ) -> T.Tuple[T.List[str], T.Set[bytes]]:
-        # add rustc's sysroot to account for rustup installations
         args, to_remove = super().build_rpath_args(
-            build_dir, from_dir, target, [self.get_target_libdir()])
+            build_dir, from_dir, target, extra_paths)
         return rustc_link_args(args), to_remove
 
     def compute_parameters_with_absolute_paths(self, parameter_list: T.List[str],

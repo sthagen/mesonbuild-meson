@@ -13,7 +13,7 @@ from .. import mesonlib
 from .. import mlog
 from ..arglist import CompilerArgs
 from ..dependencies.platform import AppleFrameworks
-from ..mesonlib import MesonBugException, MesonException
+from ..mesonlib import MesonBugException, MesonException, OrderedSet
 from ..linkers import StaticLinker
 from ..options import OptionKey
 
@@ -323,9 +323,9 @@ class XCodeBackend(backends.Backend):
 
     def determine_swift_dep_dirs(self, target: build.BuildTarget) -> T.List[str]:
         result: T.List[str] = []
-        for l in target.link_targets:
-            # Xcode does not recognize our private directories, so we have to use its build directories instead.
-            result.append(os.path.join(self.environment.get_build_dir(), self.get_target_dir(l)))
+        # Xcode does not recognize our private directories, so we have to use its build directories instead.
+        result.extend(os.path.join(self.environment.get_build_dir(), self.get_target_dir(l))
+                      for l in target.link_targets)
         return result
 
     def set_arch(self) -> None:
@@ -821,9 +821,7 @@ class XCodeBackend(backends.Backend):
             styledict.add_item('name', name)
 
     def to_shell_script(self, args: CompilerArgs) -> str:
-        quoted_cmd = []
-        for c in args:
-            quoted_cmd.append(c.replace('"', chr(92) + '"'))
+        quoted_cmd = [c.replace('"', chr(92) + '"') for c in args]
         cmd = ' '.join(quoted_cmd)
         return f"\"#!/bin/sh\\n{cmd}\\n\""
 
@@ -1040,10 +1038,13 @@ class XCodeBackend(backends.Backend):
             bt_dict.add_item('buildActionMask', 2147483647)
             file_list = PbxArray()
             bt_dict.add_item('files', file_list)
-            for dep in t.get_external_deps():
-                if dep.found() and isinstance(dep, AppleFrameworks):
-                    for f in dep.frameworks:
-                        file_list.add_item(self.native_frameworks[f], f'{f}.framework in Frameworks')
+            link_deps = t.get_external_deps() if isinstance(t, build.StaticLibrary) else t.get_external_deps_recurse()
+            # The same framework can be reached through several static libraries, deduplicate
+            frameworks = OrderedSet(f for dep in link_deps
+                                    if dep.found() and isinstance(dep, AppleFrameworks)
+                                    for f in dep.frameworks)
+            for f in frameworks:
+                file_list.add_item(self.native_frameworks[f], f'{f}.framework in Frameworks')
             bt_dict.add_item('runOnlyForDeploymentPostprocessing', 0)
 
     def generate_pbx_group(self, objects_dict: PbxDict) -> None:
@@ -1232,7 +1233,7 @@ class XCodeBackend(backends.Backend):
 
     def generate_project_tree(self) -> FileTreeEntry:
         tree_info = FileTreeEntry()
-        for tname, t in self.build_targets.items():
+        for t in self.build_targets.values():
             self.add_target_to_tree(tree_info, t)
         return tree_info
 
@@ -1400,9 +1401,7 @@ class XCodeBackend(backends.Backend):
             custom_dict.add_item('runOnlyForDeploymentPostprocessing', 0)
             custom_dict.add_item('shellPath', '/bin/sh')
             workdir = self.environment.get_build_dir()
-            quoted_cmd = []
-            for c in fixed_cmd:
-                quoted_cmd.append(c.replace('"', chr(92) + '"'))
+            quoted_cmd = [c.replace('"', chr(92) + '"') for c in fixed_cmd]
             cmdstr = ' '.join([f"\\'{x}\\'" for x in quoted_cmd])
             custom_dict.add_item('shellScript', f'cd \'{workdir}\'; {cmdstr}')
             custom_dict.add_item('showEnvVarsInLog', 0)
@@ -1673,7 +1672,9 @@ class XCodeBackend(backends.Backend):
             cargs = []
             for dep in target.get_external_deps():
                 cargs += dep.get_compile_args()
-                ldargs += dep.get_link_args()
+            if not isinstance(target, build.StaticLibrary):
+                for dep in target.get_external_deps_recurse():
+                    ldargs += dep.get_link_args()
             for o in target.objects:
                 # Add extracted objects to the link line by hand.
                 if isinstance(o, build.ExtractedObjects):

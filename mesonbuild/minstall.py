@@ -15,9 +15,10 @@ import sys
 import typing as T
 
 from . import build, tooldetect
+from . import meson_pickle
 from .backend.backends import InstallData
 from .mesonlib import (InstallScriptFailure, MesonException, Popen_safe, RealPathAction,
-                       is_windows, setup_vsenv, path_has_root, pickle_load,
+                       is_windows, setup_vsenv, path_has_root,
                        unwrap)
 from .options import OptionKey
 from .scripts import depfixer, destdir_join
@@ -106,6 +107,12 @@ class DirMaker:
                 break
             if not os.path.exists(dirname):
                 dirs.append(dirname)
+            elif not os.path.isdir(dirname):
+                raise MesonException(
+                    f'Cannot create installation directory {path!r}: '
+                    f'{dirname!r} already exists but is not a directory. '
+                    f'This can happen when options such as bindir and libexecdir '
+                    f'are set to the same path.')
             dirname = os.path.dirname(dirname)
         self.makedirs_impl(path, exist_ok=exist_ok)
 
@@ -127,7 +134,7 @@ class DirMaker:
 
 
 def load_install_data(fname: str) -> InstallData:
-    return pickle_load(fname, 'InstallData', InstallData)
+    return meson_pickle.load(fname, 'InstallData', InstallData)
 
 def is_executable(path: str, follow_symlinks: bool = False) -> bool:
     '''Checks whether any of the "x" bits are set in the source file mode.'''
@@ -507,13 +514,13 @@ class Installer:
             exclude_dirs = {os.path.normpath(x) for x in exclude_dirs}
         else:
             exclude_files = exclude_dirs = set()
-        for root, dirs, files in os.walk(src_dir, followlinks=bool(follow_symlinks)):
+        for root, dirs, files in os.walk(src_dir):
             assert os.path.isabs(root)
             for d in dirs[:]:
                 abs_src = os.path.join(root, d)
                 filepart = os.path.relpath(abs_src, start=src_dir)
                 abs_dst = os.path.join(dst_dir, filepart)
-                if not follow_symlinks and os.path.islink(abs_src):
+                if os.path.islink(abs_src):
                     files.append(d)
                     continue
                 # Remove these so they aren't visited by os.walk at all.
@@ -820,7 +827,7 @@ def rebuild_all(wd: str, backend: str) -> bool:
         print("Can't find ninja, can't rebuild test.")
         return False
 
-    def drop_privileges() -> T.Tuple[T.Optional[EnvironOrDict], T.Optional[T.Callable[[], None]]]:
+    def drop_privileges() -> T.Tuple[T.Optional[EnvironOrDict], T.Optional[int], T.Optional[int]]:
         if not is_windows() and os.geteuid() == 0:
             import pwd
             env = os.environ.copy()
@@ -833,40 +840,36 @@ def rebuild_all(wd: str, backend: str) -> bool:
                     homedir = pwd.getpwuid(int(orig_uid)).pw_dir
                 except KeyError:
                     # `sudo chroot` leaves behind stale variable and builds as root without a user
-                    return None, None
+                    return None, None, None
             elif os.environ.get('DOAS_USER') is not None:
                 orig_user = env.pop('DOAS_USER')
                 try:
                     pwdata = pwd.getpwnam(orig_user)
                 except KeyError:
                     # `doas chroot` leaves behind stale variable and builds as root without a user
-                    return None, None
+                    return None, None, None
                 orig_uid = pwdata.pw_uid
                 orig_gid = pwdata.pw_gid
                 homedir = pwdata.pw_dir
             else:
-                return None, None
+                return None, None, None
 
             if os.stat(os.path.join(wd, 'build.ninja')).st_uid != int(orig_uid):
                 # the entire build process is running with sudo, we can't drop privileges
-                return None, None
+                return None, None, None
 
             env['USER'] = orig_user
             env['HOME'] = homedir
+            print(f'Dropping privileges to {orig_user!r} before running ninja...')
 
-            def wrapped() -> None:
-                print(f'Dropping privileges to {orig_user!r} before running ninja...')
-                if orig_gid is not None:
-                    os.setgid(int(orig_gid))
-                if orig_uid is not None:
-                    os.setuid(int(orig_uid))
-
-            return env, wrapped
+            uid = int(orig_uid) if orig_uid is not None else None
+            gid = int(orig_gid) if orig_gid is not None else None
+            return env, uid, gid
         else:
-            return None, None
+            return None, None, None
 
-    env, preexec_fn = drop_privileges()
-    ret = subprocess.run(ninja + ['-C', wd], env=env, preexec_fn=preexec_fn).returncode
+    env, user, group = drop_privileges()
+    ret = subprocess.run(ninja + ['-C', wd], env=env, user=user, group=group).returncode
     if ret != 0:
         print(f'Could not rebuild {wd}')
         return False

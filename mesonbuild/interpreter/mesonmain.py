@@ -110,6 +110,8 @@ class MesonMain(MesonInterpreterObject):
             ]]) -> T.List[str]:
         script_args = []  # T.List[str]
         for a in args:
+            if isinstance(a, build.LocalProgram):
+                a = a.program
             if isinstance(a, str):
                 script_args.append(a)
             elif isinstance(a, mesonlib.File):
@@ -202,7 +204,7 @@ class MesonMain(MesonInterpreterObject):
     @InterpreterObject.method('current_build_dir')
     def current_build_dir_method(self, args: T.List['TYPE_var'], kwargs: 'TYPE_kwargs') -> str:
         src = self.interpreter.environment.build_dir
-        sub = self.interpreter.subdir
+        sub = self.interpreter.current_build_dir()
         if sub == '':
             return src
         return os.path.join(src, sub)
@@ -260,20 +262,13 @@ class MesonMain(MesonInterpreterObject):
     @FeatureDeprecated('meson.has_exe_wrapper', '0.55.0', 'use meson.can_run_host_binaries instead.')
     @InterpreterObject.method('has_exe_wrapper')
     def has_exe_wrapper_method(self, args: T.List['TYPE_var'], kwargs: 'TYPE_kwargs') -> bool:
-        return self._can_run_host_binaries_impl()
+        return self.build.environment.can_run_binaries(self.build.machine_map.host)
 
     @TypedArgs('meson.can_run_host_binaries')
     @FeatureNew('meson.can_run_host_binaries', '0.55.0')
     @InterpreterObject.method('can_run_host_binaries')
     def can_run_host_binaries_method(self, args: T.List['TYPE_var'], kwargs: 'TYPE_kwargs') -> bool:
-        return self._can_run_host_binaries_impl()
-
-    def _can_run_host_binaries_impl(self) -> bool:
-        return not (
-            self.build.machine_map.host is not self.build.machine_map.build and
-            self.build.environment.need_exe_wrapper() and
-            self.build.environment.exe_wrapper is None
-        )
+        return self.build.environment.can_run_binaries(self.build.machine_map.host)
 
     @TypedArgs('meson.is_cross_build')
     @InterpreterObject.method('is_cross_build')
